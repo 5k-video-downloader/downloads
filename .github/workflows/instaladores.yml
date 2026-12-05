@@ -134,6 +134,44 @@ jobs:
           if (Select-String -Path $log -Pattern 'Traceback|erro interno' -Quiet) { throw 'Erro no registro' }
           Stop-Process -Id $app.Id -Force
 
+      - name: Autoteste (o programa testa as próprias partes no Windows de verdade, com fotos da tela)
+        shell: pwsh
+        run: |
+          $pasta = "$env:LOCALAPPDATA\Programs\5K Video Downloader"
+          if (-not (Test-Path "$pasta\5K Video Downloader.exe")) { $pasta = "$env:ProgramFiles\5K Video Downloader" }
+          $log = "$env:APPDATA\5K Video Downloader\registro.log"
+          Start-Sleep 3
+          New-Item -ItemType Directory -Force telas | Out-Null
+          $fotos = Start-Job -ArgumentList (Resolve-Path telas).Path -ScriptBlock {
+            param($d)
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            for ($i = 0; $i -lt 60; $i++) {
+              $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+              $bmp.Save("$d\tela-$('{0:D2}' -f $i).png")
+              $g.Dispose(); $bmp.Dispose()
+              Start-Sleep 3
+            }
+          }
+          $app = Start-Process "$pasta\5K Video Downloader.exe" -ArgumentList '--autoteste' -PassThru
+          $terminou = $app.WaitForExit(300000)
+          Stop-Job $fotos -ErrorAction SilentlyContinue
+          if (-not $terminou) { Stop-Process -Id $app.Id -Force }
+          Select-String -Path $log -Pattern 'autoteste:|navegador:' | ForEach-Object Line
+          if (-not $terminou) { throw 'O autoteste não terminou em 5 minutos' }
+          if (-not (Select-String -Path $log -Pattern 'autoteste: fim' -Quiet)) { throw 'O autoteste parou no meio' }
+          if ($app.ExitCode -ne 0) { throw "O autoteste achou falhas (código $($app.ExitCode))" }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: telas-windows
+          path: telas/
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Windows Defender (o instalador e o programa instalado não podem ser acusados)
         shell: pwsh
         run: |
@@ -230,6 +268,29 @@ jobs:
           sleep 2
           hdiutil detach /tmp/5k -force
 
+      - name: Autoteste (o programa testa as próprias partes no Mac de verdade, com fotos da tela)
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/5k "$DMG"
+          LOG="$HOME/Library/Application Support/5K Video Downloader/registro.log"
+          mkdir -p telas
+          ( for i in $(seq -w 0 59); do screencapture -x "telas/tela-$i.png" 2>/dev/null || true; sleep 3; done ) &
+          FOTOS=$!
+          CODIGO=0
+          perl -e 'alarm 300; exec @ARGV' "/tmp/5k/5K Video Downloader.app/Contents/MacOS/5K Video Downloader" --autoteste > autoteste.log 2>&1 || CODIGO=$?
+          kill $FOTOS 2>/dev/null || true
+          grep -E 'autoteste:|navegador:' "$LOG" || true
+          hdiutil detach /tmp/5k -force || true
+          grep -q 'autoteste: fim' "$LOG" || { echo "::error::O autoteste parou no meio"; cat autoteste.log; exit 1; }
+          [ "$CODIGO" = 0 ] || { echo "::error::O autoteste achou falhas"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: telas-${{ matrix.runner }}
+          path: telas/
+          if-no-files-found: ignore
+          retention-days: 5
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.arquivo }}
@@ -304,6 +365,15 @@ jobs:
           cat programa.log "$LOG" || true
           grep -q 'aberto .*JavaScript: deno' "$LOG" || { echo "::error::O programa não abriu direito"; exit 1; }
           if grep -qE 'Traceback|erro interno' "$LOG"; then echo "::error::Erro no registro"; exit 1; fi
+
+      - name: Autoteste (o programa testa as próprias partes)
+        run: |
+          LOG="$HOME/.local/share/5K Video Downloader/registro.log"
+          CODIGO=0
+          timeout 300 xvfb-run -a -s '-screen 0 1280x800x24' 5k-video-downloader --autoteste > autoteste.log 2>&1 || CODIGO=$?
+          grep -E 'autoteste:|navegador:' "$LOG" || true
+          grep -q 'autoteste: fim' "$LOG" || { echo "::error::O autoteste parou no meio"; cat autoteste.log; exit 1; }
+          [ "$CODIGO" = 0 ] || { echo "::error::O autoteste achou falhas"; exit 1; }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
